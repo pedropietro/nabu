@@ -11,6 +11,7 @@ import org.peergos.blockstore.*;
 import org.peergos.protocol.*;
 import org.peergos.protocol.dht.*;
 import org.peergos.protocol.http.*;
+import org.peergos.net.*;
 import org.peergos.util.*;
 
 import java.io.*;
@@ -89,6 +90,42 @@ public class HttpProxyTest {
         }
     }
 
+    /** An empty body was sent chunked under the remote's Content-Length: 0, so a client reusing the connection could
+     *  read the closing chunk as the next response's status line */
+    @Test
+    public void anEmptyErrorIsFramedOnce() throws Exception {
+        HttpProxyService remote = new HttpProxyService(null, null, null) {
+            @Override
+            public ProxyResponse proxyRequest(Multihash target, ProxyRequest req) {
+                if (req.path.contains("error"))
+                    return new ProxyResponse(new byte[0], Map.of("Content-Length", "0", "Transfer-Encoding", "chunked",
+                            "Trailer", "Unknown+auth+key"), 400);
+                return new ProxyResponse("ok".getBytes(), Map.of("Content-Length", "2"), 200);
+            }
+        };
+        HttpServer proxy = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        proxy.createContext(HttpProxyService.API_URL, new HttpProxyHandler(remote));
+        proxy.start();
+        try {
+            String base = "http://127.0.0.1:" + proxy.getAddress().getPort() + HttpProxyService.API_URL
+                    + "z5AanNVJCxnFLuYe3Zz35BKv1noBKLToJexw29wQ8cXunqmoDi2sjRB/http/";
+            java.net.http.HttpClient client = java.net.http.HttpClient.newHttpClient();
+            java.net.http.HttpResponse<String> error = client.send(java.net.http.HttpRequest.newBuilder(URI.create(base + "error"))
+                    .POST(java.net.http.HttpRequest.BodyPublishers.noBody()).build(), java.net.http.HttpResponse.BodyHandlers.ofString());
+            Assert.assertEquals(400, error.statusCode());
+            Assert.assertEquals("Unknown+auth+key", error.headers().firstValue("Trailer").get());
+            Assert.assertEquals(List.of("0"), error.headers().allValues("Content-Length"));
+            Assert.assertTrue(error.headers().allValues("Transfer-Encoding").isEmpty());
+
+            java.net.http.HttpResponse<String> ok = client.send(java.net.http.HttpRequest.newBuilder(URI.create(base + "ok"))
+                    .POST(java.net.http.HttpRequest.BodyPublishers.noBody()).build(), java.net.http.HttpResponse.BodyHandlers.ofString());
+            Assert.assertEquals(200, ok.statusCode());
+            Assert.assertEquals("ok", ok.body());
+        } finally {
+            proxy.stop(0);
+        }
+    }
+
     @Test
     public void p2pProxyClientTest() throws Exception {
         InetSocketAddress unusedProxyTarget = new InetSocketAddress("127.0.0.1", 7000);
@@ -106,10 +143,10 @@ public class HttpProxyTest {
         System.out.println("Done in " + (System.currentTimeMillis() - t0) + "mS");
 
         try {
-            String peerId = "QmUUv85Z8fq5VMBDVRZfSVVrNKss5J5M2j17mB3CWVxK78";
+            String peerId = "12D3KooWHDE1NPUkiW1oohsVgBe5EJwXkFBEHzUw2wxmqPQwy59j";
 //            String peerId = "QmVdFZgHnEgcedCS2G2ZNiEN59LuVrnRm7z3yXtEBv2XiF";
             List<PeerAddresses> closestPeers = dht.findClosestPeers(Multihash.fromBase58(peerId), 1, node1);
-//            Multiaddr address2 = new Multiaddr("/ip4/50.116.48.246/tcp/4001/p2p/QmUUv85Z8fq5VMBDVRZfSVVrNKss5J5M2j17mB3CWVxK78");
+//            Multiaddr address2 = new Multiaddr("/ip4/23.239.12.40/tcp/4001/p2p/12D3KooWHDE1NPUkiW1oohsVgBe5EJwXkFBEHzUw2wxmqPQwy59j");
             Multiaddr[] addrs = closestPeers.get(0).addresses.stream().map(a -> new Multiaddr(a.toString())).toArray(Multiaddr[]::new);
 
             FullHttpRequest httpRequest = new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.POST,
